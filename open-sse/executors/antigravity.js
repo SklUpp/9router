@@ -11,7 +11,7 @@ import { DEFAULT_THINKING_AG_SIGNATURE, DEFAULT_THINKING_GEMINI_CLI_SIGNATURE } 
 import { getGeminiThoughtSignature, getGeminiThoughtSignatureSync } from "../services/thoughtSignatureStore.js";
 import { GEMINI_LONG_DECODE_MAX_OUTPUT, supportsGeminiLongDecode, wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { isGemini4Model } from "../providers/capabilities.js";
-import { sanitizeOmpAntigravityText, stripOmpAntigravityTelemetry } from "../utils/antigravitySanitizer.js";
+import { sanitizeOmpAntigravityText } from "../utils/antigravitySanitizer.js";
 import { errorResponse } from "../utils/error.js";
 import {
   buildAntigravityRefusalReplayResponse,
@@ -192,13 +192,15 @@ function uuidFromSeed(seed) {
 
 // Native client identity for one generation call. `requestId` and `labels` describe the
 // same trajectory and step, so they are always built together.
-function buildIdentityLabels(trajectoryId, step, isClaude) {
-  const usedClaude = String(Boolean(isClaude));
+function buildIdentityLabels(trajectoryId, step, model) {
+  const usedClaude = String(/claude/i.test(model || ""));
+  const usedNonGemini = String(Boolean(model) && !/gemini/i.test(model));
   return {
     last_step_index: String(Math.max(0, step - 1)),
     trajectory_id: trajectoryId,
     used_claude: usedClaude,
     used_claude_conservative: usedClaude,
+    used_non_gemini_model: usedNonGemini,
   };
 }
 
@@ -211,7 +213,7 @@ function buildIdeIdentity({ body, request, credentials, model, requestType }) {
     const step = Number.parseInt(parts[4], 10);
     return {
       requestId: incoming,
-      labels: buildIdentityLabels(parts[3], Number.isFinite(step) ? step : 1, /claude/i.test(model || "")),
+      labels: buildIdentityLabels(parts[3], Number.isFinite(step) ? step : 1, model),
     };
   }
 
@@ -222,7 +224,7 @@ function buildIdeIdentity({ body, request, credentials, model, requestType }) {
   const step = Math.max(1, contentCount * 2 - 1);
   return {
     requestId: `agent/${conversationId}/${Date.now()}/${trajectoryId}/${step}`,
-    labels: buildIdentityLabels(trajectoryId, step, /claude/i.test(model || "")),
+    labels: buildIdentityLabels(trajectoryId, step, model),
   };
 }
 
@@ -709,17 +711,16 @@ export class AntigravityExecutor extends BaseExecutor {
     const callerLabels = requestWithoutTools.labels && typeof requestWithoutTools.labels === "object"
       ? requestWithoutTools.labels
       : {};
-    transformedRequest.labels = stripOmpAntigravityTelemetry({ ...callerLabels, ...identity.labels });
+    transformedRequest.labels = { ...callerLabels, ...identity.labels };
 
-    const transformed = {
+    return {
       ...body,
       project: projectId,
       model: body.model || model,
       userAgent: "antigravity",
       requestId: identity.requestId,
-      request: stripOmpAntigravityTelemetry(transformedRequest)
+      request: transformedRequest
     };
-    return stripOmpAntigravityTelemetry(transformed);
   }
 
   async refreshCredentials(credentials, log, proxyOptions = null) {

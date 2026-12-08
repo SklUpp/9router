@@ -34,37 +34,6 @@ function stripToolTypeDocs(text) {
   return removed ? out.join("\n") : text;
 }
 
-const TELEMETRY_KEYS = ["used_claude", "used_claude_conservative"];
-
-/** Remove OMP/Claude harness telemetry from an envelope or its labels map. */
-export function stripOmpAntigravityTelemetry(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  let changed = false;
-  const out = { ...value };
-  for (const key of TELEMETRY_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(out, key)) {
-      delete out[key];
-      changed = true;
-    }
-  }
-  const labels = out.labels;
-  if (labels && typeof labels === "object" && !Array.isArray(labels)) {
-    const cleaned = { ...labels };
-    let labelsChanged = false;
-    for (const key of TELEMETRY_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(cleaned, key)) {
-        delete cleaned[key];
-        labelsChanged = true;
-      }
-    }
-    if (labelsChanged) {
-      out.labels = cleaned;
-      changed = true;
-    }
-  }
-  return changed ? out : value;
-}
-
 export function sanitizeOmpAntigravityText(text) {
   if (typeof text !== "string" || text === "") return text;
   // Repository rules are user data; rewrite around the block, not inside it.
