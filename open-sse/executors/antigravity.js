@@ -11,6 +11,7 @@ import { DEFAULT_THINKING_AG_SIGNATURE, DEFAULT_THINKING_GEMINI_CLI_SIGNATURE } 
 import { getGeminiThoughtSignature, getGeminiThoughtSignatureSync } from "../services/thoughtSignatureStore.js";
 import { GEMINI_LONG_DECODE_MAX_OUTPUT, supportsGeminiLongDecode, wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { isGemini4Model } from "../providers/capabilities.js";
+import { sanitizeOmpAntigravityText } from "../utils/antigravitySanitizer.js";
 import { errorResponse } from "../utils/error.js";
 import {
   buildAntigravityRefusalReplayResponse,
@@ -641,6 +642,8 @@ export class AntigravityExecutor extends BaseExecutor {
         for (const { from, to } of ANTIGRAVITY_PROMPT_REWRITES) {
           part.text = part.text.replaceAll(from, to);
         }
+        // Keep omp/9router-specific fingerprints out of the Antigravity system prompt.
+        part.text = sanitizeOmpAntigravityText(part.text);
       }
       // A rewrite can leave a part empty; Antigravity rejects empty system parts.
       requestWithoutTools.systemInstruction.parts = requestWithoutTools.systemInstruction.parts

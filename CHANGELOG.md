@@ -2,6 +2,7 @@
 
 ## Fixes
 - **Antigravity OAuth**: stop replaying Gemini 4 historical `reasoning_content` and stop inventing fallback thought signatures. Keep only real signatures returned by the model (or restored from the signature store), matching the stock `agy` client and preventing reasoning/signature history from filling the context window.
+- **Antigravity OAuth**: sanitize omp/9router system-prompt fingerprints before identity handling, leaving `<project-context>` untouched.
 
 # v0.5.128 (2026-12-05)
 
