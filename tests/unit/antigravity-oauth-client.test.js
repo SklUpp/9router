@@ -48,3 +48,34 @@ describe("antigravity oauth client (deduped)", () => {
     expect(src).not.toContain(GOOGLE.clientSecret);   // gemini secret no longer hardcoded here
   });
 });
+
+describe("antigravity oauth flow", () => {
+  it("authorizes with PKCE S256 and exchanges the verifier", async () => {
+    const provider = (await import("../../src/lib/oauth/providers/antigravity.js")).default;
+    const config = {
+      clientId: EXPECTED.clientId,
+      clientSecret: EXPECTED.clientSecret,
+      scopes: ["openid", "email"],
+      authorizeUrl: "https://accounts.google.com/o/oauth2/auth",
+      tokenUrl: "https://oauth2.googleapis.com/token",
+    };
+    const authUrl = new URL(provider.buildAuthUrl(config, "http://127.0.0.1:51121/callback", "state-1", "challenge-1"));
+    expect(authUrl.searchParams.get("code_challenge")).toBe("challenge-1");
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+
+    const originalFetch = globalThis.fetch;
+    let body;
+    globalThis.fetch = async (_url, options) => {
+      body = options.body;
+      return { ok: true, json: async () => ({ access_token: "at" }) };
+    };
+    try {
+      await provider.exchangeToken(config, "code-1", "http://127.0.0.1:51121/callback", "verifier-1");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    const params = new URLSearchParams(body);
+    expect(params.get("code_verifier")).toBe("verifier-1");
+    expect(params.get("client_id")).toBe(EXPECTED.clientId);
+  });
+});

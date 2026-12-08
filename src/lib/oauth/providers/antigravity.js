@@ -2,20 +2,21 @@ import { ANTIGRAVITY_CONFIG, getOAuthClientMetadata } from "../constants/oauth.j
 
 const antigravity = {
   config: ANTIGRAVITY_CONFIG,
-  flowType: "authorization_code",
-  buildAuthUrl: (config, redirectUri, state) => {
+  flowType: "authorization_code_pkce",
+  buildAuthUrl: (config, redirectUri, state, codeChallenge) => {
     const params = new URLSearchParams({
       client_id: config.clientId,
       response_type: "code",
       redirect_uri: redirectUri,
       scope: config.scopes.join(" "),
       state: state,
+      ...(codeChallenge && { code_challenge: codeChallenge, code_challenge_method: "S256" }),
       access_type: "offline",
       prompt: "consent",
     });
     return `${config.authorizeUrl}?${params.toString()}`;
   },
-  exchangeToken: async (config, code, redirectUri) => {
+  exchangeToken: async (config, code, redirectUri, codeVerifier) => {
     const response = await fetch(config.tokenUrl, {
       method: "POST",
       headers: {
@@ -28,6 +29,7 @@ const antigravity = {
         client_secret: config.clientSecret,
         code: code,
         redirect_uri: redirectUri,
+        ...(codeVerifier && { code_verifier: codeVerifier }),
       }),
     });
 

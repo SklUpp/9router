@@ -8,6 +8,9 @@ const triggers = [
   "Write JSON args as `content` to xd://<tool> via `write`. Invalid args return schema in error → fix/retry.",
   "When committing, use the eval `commit` namespace and release the lock; never touches other agents' staged or unstaged work.",
   "Normative modals: MUST, NEVER, SHOULD, MAY. The RFC 2119 word IS the instruction.",
+  "<system-conventions>RFC rules</system-conventions>",
+  "<critical>Do not stop.</critical>",
+  "Oh My Pi coding harness and omp Live",
   "type write = (_: {",
   "  content: string;",
   "});",
@@ -23,7 +26,14 @@ describe("Antigravity omp prompt sanitizer", () => {
     expect(output).not.toContain("RFC 2119 keywords:");
     expect(output).not.toContain("Read xd://<tool> for full docs + JSON schema");
     expect(output).not.toContain("Write JSON args as `content`");
-    expect(output).not.toContain("eval `commit` namespace");
+    expect(output).toContain("eval `commit` namespace");
+    expect(output).not.toContain("never touches other agents");
+    expect(output).toContain("records only changes you made");
+    expect(output).not.toContain("<system-conventions>");
+    expect(output).not.toContain("Oh My Pi coding harness");
+    expect(output).toContain("omp Live");
+    expect(output).toContain("<conventions>RFC rules</conventions>");
+    expect(output).toContain("<critical>Do not stop.</critical>");
     expect(output).not.toContain("type write = (_: {");
     expect(output).toContain(project);
   });

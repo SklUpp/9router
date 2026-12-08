@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { openaiToAntigravityRequest, openaiToGeminiRequest } from "../../open-sse/translator/request/openai-to-gemini.js";
 import { storeGeminiThoughtSignature } from "../../open-sse/services/thoughtSignatureStore.js";
+import { geminiToOpenAIResponse } from "../../open-sse/translator/response/gemini-to-openai.js";
 
 const requestBody = () => ({
   messages: [
@@ -59,5 +60,53 @@ describe("Gemini 4 historical reasoning replay", () => {
     const assistant = assistantParts(openaiToGeminiRequest("gemini-3.8-flash-high", requestBody(), true));
 
     expect(assistant.some((part) => part.thought === true && part.text.includes("historical thought"))).toBe(true);
+  });
+});
+
+describe("Gemini 4 streaming thought signatures", () => {
+  it("carries a standalone signature part onto the following functionCall", () => {
+    const state = {};
+    geminiToOpenAIResponse(
+      {
+        response: {
+          responseId: "stream-1",
+          modelVersion: "gemini-4-hydrogen-high",
+          candidates: [{ content: { role: "model", parts: [{ thought: true, text: "", thoughtSignature: "STREAM_SIG" }] } }],
+        },
+      },
+      state,
+    );
+    const chunks = geminiToOpenAIResponse(
+      {
+        response: {
+          responseId: "stream-1",
+          modelVersion: "gemini-4-hydrogen-high",
+          candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "read", args: { path: "a" } } }] } }],
+        },
+      },
+      state,
+    );
+    const toolCall = chunks.flatMap((chunk) => chunk.choices?.[0]?.delta?.tool_calls || [])[0];
+    expect(toolCall?.id).toBeTruthy();
+
+    const request = openaiToGeminiRequest(
+      "gemini-4-hydrogen-high",
+      {
+        messages: [
+          { role: "user", content: "read" },
+          {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              { id: toolCall.id, type: "function", function: { name: "read", arguments: "{\"path\":\"a\"}" } },
+            ],
+          },
+          { role: "tool", tool_call_id: toolCall.id, content: "ok" },
+        ],
+      },
+      true,
+    );
+    const call = request.contents.flatMap((content) => content.parts || []).find((part) => part.functionCall);
+    expect(call?.thoughtSignature).toBe("STREAM_SIG");
   });
 });

@@ -11,7 +11,7 @@ import { DEFAULT_THINKING_AG_SIGNATURE, DEFAULT_THINKING_GEMINI_CLI_SIGNATURE } 
 import { getGeminiThoughtSignature, getGeminiThoughtSignatureSync } from "../services/thoughtSignatureStore.js";
 import { GEMINI_LONG_DECODE_MAX_OUTPUT, supportsGeminiLongDecode, wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { isGemini4Model } from "../providers/capabilities.js";
-import { sanitizeOmpAntigravityText } from "../utils/antigravitySanitizer.js";
+import { sanitizeOmpAntigravityText, stripOmpAntigravityTelemetry } from "../utils/antigravitySanitizer.js";
 import { errorResponse } from "../utils/error.js";
 import {
   buildAntigravityRefusalReplayResponse,
@@ -709,16 +709,17 @@ export class AntigravityExecutor extends BaseExecutor {
     const callerLabels = requestWithoutTools.labels && typeof requestWithoutTools.labels === "object"
       ? requestWithoutTools.labels
       : {};
-    transformedRequest.labels = { ...callerLabels, ...identity.labels };
+    transformedRequest.labels = stripOmpAntigravityTelemetry({ ...callerLabels, ...identity.labels });
 
-    return {
+    const transformed = {
       ...body,
       project: projectId,
       model: body.model || model,
       userAgent: "antigravity",
       requestId: identity.requestId,
-      request: transformedRequest
+      request: stripOmpAntigravityTelemetry(transformedRequest)
     };
+    return stripOmpAntigravityTelemetry(transformed);
   }
 
   async refreshCredentials(credentials, log, proxyOptions = null) {

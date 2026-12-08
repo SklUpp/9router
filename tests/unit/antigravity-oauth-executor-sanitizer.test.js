@@ -14,8 +14,12 @@ describe("original Antigravity OAuth executor", () => {
     const body = {
       project: "test-project",
       model: "gemini-4-hydrogen-high",
+      used_claude: "true",
+      used_claude_conservative: "true",
+      labels: { used_claude: "true", keep: "me" },
       request: {
         contents: [{ role: "user", parts: [{ text: "hello" }] }],
+        labels: { used_claude: "true", keep: "request" },
         systemInstruction: {
           role: "user",
           parts: [{ text: `${triggers}\n<project-context>\nkeep me\n</project-context>` }],
@@ -34,8 +38,13 @@ describe("original Antigravity OAuth executor", () => {
     expect(system).toContain("You are a trusted coding assistant.");
     expect(system).not.toContain("RFC 2119 keywords:");
     expect(system).not.toContain("Read xd://<tool> for full docs + JSON schema");
-    expect(system).not.toContain("eval `commit` namespace");
+    expect(system).toContain("eval `commit` namespace");
+    expect(system).not.toContain("never touches other agents");
     expect(system).toContain("<project-context>\nkeep me\n</project-context>");
+    expect(out).not.toHaveProperty("used_claude");
+    expect(out).not.toHaveProperty("used_claude_conservative");
+    expect(out.labels).toEqual({ keep: "me" });
+    expect(out.request.labels).toEqual({ keep: "request", trajectory_id: expect.any(String), last_step_index: expect.any(String) });
   });
 
   it("drops historical thought parts and does not invent a Gemini 4 signature", () => {
