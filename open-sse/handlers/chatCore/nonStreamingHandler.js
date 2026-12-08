@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { FORMATS } from "../../translator/formats.js";
 import { needsTranslation } from "../../translator/index.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
@@ -13,6 +14,8 @@ import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
+import { assistantTextHistoryItems, buildTextOccurrenceBase, copyGeminiTextThoughtSignatures, storeGeminiTextThoughtSignature, storeGeminiThoughtSignature } from "../../services/thoughtSignatureStore.js";
+import { assistantHistoryText, assistantTextSessionAlias, firstUserSessionId, isAntigravityScope } from "../../utils/sessionManager.js";
 
 /**
  * Convert an OpenAI Chat Completions non-streaming response body into the
@@ -94,7 +97,7 @@ function openAICompletionToResponses(responseBody, customToolNames = null) {
 /**
  * Translate non-streaming response body from provider format → OpenAI format.
  */
-export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null) {
+export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, sessionId = null, textOccurrenceBase = null, body = null, connectionId = null, sessionExplicit = false) {
   if (targetFormat === sourceFormat) return responseBody;
   // Provider responded in OpenAI Chat Completions shape but the client speaks
   // Responses API — convert so tool_calls/text surface as Responses `output`.
@@ -116,14 +119,34 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
     const usage = response.usageMetadata || responseBody.usageMetadata;
     let textContent = "", reasoningContent = "";
     const toolCalls = [];
+    let pendingStandaloneSignature = null;
+    let pendingThoughtSignature = null;
+    let textSignature = null;
 
     if (content?.parts) {
       for (const part of content.parts) {
-        if (part.thought === true && part.text) reasoningContent += part.text;
-        else if (part.text !== undefined) textContent += part.text;
+        const partSignature = part.thoughtSignature || part.thought_signature || null;
+        if (part.thought === true && part.text) {
+          reasoningContent += part.text;
+          if (partSignature) pendingThoughtSignature = partSignature;
+        } else if (part.text !== undefined && part.text !== "") {
+          textContent += part.text;
+          if (partSignature) textSignature = partSignature;
+        } else if (part.thought === true) {
+          if (partSignature) pendingThoughtSignature = partSignature;
+        } else if (!part.functionCall && partSignature) {
+          pendingStandaloneSignature = partSignature;
+        }
         if (part.functionCall) {
+          const id = `call_${part.functionCall.name}_${Date.now()}_${randomUUID()}`;
+          const callSignature = partSignature || pendingStandaloneSignature || pendingThoughtSignature;
+          if (callSignature) {
+            storeGeminiThoughtSignature(id, callSignature, sessionId, response.modelVersion || "gemini");
+            pendingStandaloneSignature = null;
+            pendingThoughtSignature = null;
+          }
           toolCalls.push({
-            id: `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`,
+            id,
             type: "function",
             function: { name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}) }
           });
@@ -134,6 +157,24 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
           const mimeType = inlineData.mimeType || inlineData.mime_type || "image/png";
           textContent += `\n![image](data:${mimeType};base64,${inlineData.data})\n`;
         }
+      }
+    }
+
+    if (textContent && sessionId) {
+      const signature = textSignature || (toolCalls.length === 0 ? pendingStandaloneSignature : null);
+      const occurrence = textOccurrenceBase?.get(textContent) || 0;
+      storeGeminiTextThoughtSignature(
+        textContent,
+        signature,
+        sessionId,
+        response.modelVersion || "gemini",
+        occurrence,
+      );
+      const baseSession = firstUserSessionId(targetFormat, body, connectionId) || sessionId;
+      const alias = assistantTextSessionAlias(baseSession, `${assistantHistoryText(body)}${textContent}`);
+      if (!sessionExplicit && isAntigravityScope(targetFormat) && alias && alias !== baseSession) {
+        copyGeminiTextThoughtSignatures(assistantTextHistoryItems(body), sessionId, alias, response.modelVersion || "gemini");
+        storeGeminiTextThoughtSignature(textContent, signature, alias, response.modelVersion || "gemini", occurrence);
       }
     }
 
@@ -234,7 +275,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
 /**
  * Handle non-streaming response from provider.
  */
-export async function handleNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, trackDone, appendLog, pxpipe, reqTag, log }) {
+export async function handleNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, trackDone, appendLog, pxpipe, reqTag, log, sessionId, sessionExplicit }) {
   trackDone();
   const contentType = providerResponse.headers.get("content-type") || "";
   let responseBody;
@@ -288,7 +329,7 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
   const translatedResponse = needsTranslation(targetFormat, sourceFormat)
-    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames)
+    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, sessionId, buildTextOccurrenceBase(body), body, connectionId, sessionExplicit)
     : responseBody;
   const isClaudeMessageResponse = sourceFormat === FORMATS.CLAUDE && translatedResponse?.type === "message";
   // Responses-format translation produces a `object:"response"` body with no

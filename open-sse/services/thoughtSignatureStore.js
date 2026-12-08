@@ -120,12 +120,10 @@ function pruneTextMemory() {
   }
 }
 
-/** Count assistant/model text occurrences already present in the outbound request history. */
-export function buildTextOccurrenceBase(body) {
-  const counts = new Map();
+function collectAssistantTexts(body) {
+  const texts = [];
   const add = (text) => {
-    if (typeof text !== "string" || !text) return;
-    counts.set(text, (counts.get(text) || 0) + 1);
+    if (typeof text === "string" && text) texts.push(text);
   };
   const readContent = (content) => {
     if (typeof content === "string") return add(content);
@@ -147,7 +145,36 @@ export function buildTextOccurrenceBase(body) {
   walk(body?.messages);
   walk(body?.contents);
   walk(body?.request?.contents);
+  walk(body?.input);
+  return texts;
+}
+
+/** Count assistant/model text occurrences already present in the outbound request history. */
+export function buildTextOccurrenceBase(body) {
+  const counts = new Map();
+  for (const text of collectAssistantTexts(body)) {
+    counts.set(text, (counts.get(text) || 0) + 1);
+  }
   return counts;
+}
+
+/** Assistant texts with their absolute occurrence indexes, for migrating signatures to an alias. */
+export function assistantTextHistoryItems(body) {
+  const counts = new Map();
+  return collectAssistantTexts(body).map((text) => {
+    const occurrence = counts.get(text) || 0;
+    counts.set(text, occurrence + 1);
+    return { text, occurrence };
+  });
+}
+
+/** Copy a conversation's earlier text signatures into its new assistant-text alias session. */
+export function copyGeminiTextThoughtSignatures(items, fromSession, toSession, model = null) {
+  if (!fromSession || !toSession || fromSession === toSession) return;
+  for (const item of items || []) {
+    const signature = getGeminiTextThoughtSignatureSync(item.text, fromSession, model, item.occurrence);
+    if (signature) storeGeminiTextThoughtSignature(item.text, signature, toSession, model, item.occurrence);
+  }
 }
 
 /**

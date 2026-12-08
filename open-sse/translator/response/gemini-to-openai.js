@@ -6,7 +6,8 @@ import { toOpenAIUsage } from "../concerns/usage.js";
 import { reasoningDelta } from "../concerns/reasoning.js";
 import { encodeDataUri } from "../concerns/image.js";
 import { toOpenAIFinish } from "../concerns/finishReason.js";
-import { storeGeminiThoughtSignature, storeGeminiTextThoughtSignature } from "../../services/thoughtSignatureStore.js";
+import { copyGeminiTextThoughtSignatures, storeGeminiThoughtSignature, storeGeminiTextThoughtSignature } from "../../services/thoughtSignatureStore.js";
+import { assistantTextSessionAlias } from "../../utils/sessionManager.js";
 
 // Build chunk meta for current gemini state
 function chunkMeta(state) {
@@ -23,6 +24,7 @@ function emitFunctionCall(functionCall, state, signature = null) {
   const callId = functionCall.id || `${fcName}-${Date.now()}-${toolCallIndex}`;
   if (signature) {
     storeGeminiThoughtSignature(callId, signature, state.sessionId, state.model);
+    (state.toolSignatures ||= []).push({ callId, signature });
   }
   const toolCall = {
     id: callId,
@@ -154,7 +156,16 @@ export function geminiToOpenAIResponse(chunk, state) {
       const signature = state.textPartSignature
         || (state.geminiToolCallCount > 0 ? null : state.standaloneTextSignature)
         || null;
-      storeGeminiTextThoughtSignature(state.textBuffer, signature, state.sessionId, state.model, state.textOccurrenceBase?.get(state.textBuffer) || 0);
+      const occurrence = state.textOccurrenceBase?.get(state.textBuffer) || 0;
+      storeGeminiTextThoughtSignature(state.textBuffer, signature, state.sessionId, state.model, occurrence);
+      const alias = assistantTextSessionAlias(state.sessionBase || state.sessionId, `${state.assistantHistory || ""}${state.textBuffer}`);
+      if (alias && alias !== (state.sessionBase || state.sessionId)) {
+        copyGeminiTextThoughtSignatures(state.assistantTextItems, state.sessionId, alias, state.model);
+        storeGeminiTextThoughtSignature(state.textBuffer, signature, alias, state.model, occurrence);
+        for (const tool of state.toolSignatures || []) {
+          storeGeminiThoughtSignature(tool.callId, tool.signature, alias, state.model);
+        }
+      }
       state.textStoredForMessage = true;
     }
     let finishReason = toOpenAIFinish(candidate.finishReason, "gemini");

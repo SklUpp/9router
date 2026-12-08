@@ -25,8 +25,13 @@ function stripToolTypeDocs(text) {
       out.push(lines[i]);
       continue;
     }
-    let j = i;
+    let j = i + 1;
     while (j < lines.length && lines[j] !== "});") j++;
+    if (j >= lines.length) {
+      // Incomplete declaration: keep it and the rest rather than truncating the prompt.
+      out.push(lines[i]);
+      continue;
+    }
     removed = true;
     while (out.length > 0 && out[out.length - 1].startsWith("//")) out.pop();
     i = j;

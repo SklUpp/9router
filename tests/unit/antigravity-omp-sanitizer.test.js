@@ -38,6 +38,13 @@ describe("Antigravity omp prompt sanitizer", () => {
     expect(output).toContain(project);
   });
 
+  it("keeps the tail of an incomplete tool declaration", () => {
+    const input = ["type write = (_: {", "  content: string;", project].join("\n");
+    const output = sanitizeOmpAntigravityText(input);
+    expect(output).toContain("type write = (_: {");
+    expect(output).toContain(project);
+  });
+
   it("is idempotent", () => {
     const once = sanitizeOmpAntigravityText([...triggers, project].join("\n"));
     expect(sanitizeOmpAntigravityText(once)).toBe(once);

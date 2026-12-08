@@ -87,7 +87,7 @@ export function clearSessionStore() {
 // Conversation-stable session store: Key = hash(scope+assistant text), Value = { sessionId, lastUsed }
 const assistantSessionStore = new Map();
 const ASSISTANT_MIN_LEN = 50;
-const ASSISTANT_CAP_LEN = 50;
+const ASSISTANT_LEGACY_CAP = 50;
 const MAX_ASSISTANT_SESSIONS = 5000;
 const MAX_CONTINUATION_SESSIONS = 5000;
 
@@ -164,7 +164,7 @@ function requestMessages(body) {
 }
 
 // Accumulate assistant text from OpenAI/Responses-style input/messages (cap-limited)
-function accumulateAssistantText(body) {
+export function assistantHistoryText(body) {
     const items = requestMessages(body);
     if (!items) return "";
     let text = "";
@@ -174,16 +174,35 @@ function accumulateAssistantText(body) {
         else if (Array.isArray(item.content)) {
             for (const c of item.content) text += c?.text || c?.output || "";
         }
-        if (text.length >= ASSISTANT_CAP_LEN) break;
     }
     return text;
 }
 
-// Stable session id keyed on accumulated assistant text (avoids collision on identical first user prompt)
-function assistantTextSessionId(scope, body) {
-    const text = accumulateAssistantText(body);
+// First user message is stable across the whole conversation, including the first answer.
+export function firstUserSessionId(scope, body, connectionId) {
+    const items = requestMessages(body);
+    let text = "";
+    for (const item of items) {
+        if (item?.role !== "user") continue;
+        if (typeof item.content === "string") text = item.content;
+        else if (Array.isArray(item.content)) {
+            text = item.content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("");
+        }
+        if (text) break;
+    }
+    if (!text) return null;
+    return deriveSessionId(`user:${scope}:${connectionId || ""}:${sha16(text.slice(0, 200))}`);
+}
+
+export function isAntigravityScope(scope) {
+    return scope === "antigravity" || scope === "gemini" || scope === "gemini-cli";
+}
+
+// Legacy stable anchor for non-Antigravity providers: first 50 chars, random id.
+function legacyAssistantSessionId(scope, body) {
+    const text = assistantHistoryText(body);
     if (text.length < ASSISTANT_MIN_LEN) return null;
-    const hash = sha16(`${scope}:${text.slice(0, ASSISTANT_CAP_LEN)}`);
+    const hash = sha16(`${scope}:${text.slice(0, ASSISTANT_LEGACY_CAP)}`);
     const existing = assistantSessionStore.get(hash);
     if (existing) {
         existing.lastUsed = Date.now();
@@ -193,6 +212,39 @@ function assistantTextSessionId(scope, body) {
         assistantSessionStore.delete(assistantSessionStore.keys().next().value);
     }
     const sessionId = generateBinaryStyleId();
+    assistantSessionStore.set(hash, { sessionId, lastUsed: Date.now() });
+    return sessionId;
+}
+
+// Deterministic anchor for the first assistant text; the base session keeps
+// conversations with identical first prompts isolated once their answers differ.
+function assistantAnchorKey(baseSession, text) {
+    // Hash the whole accumulated assistant history: a shared 50-char prefix must not
+    // merge conversations, and every new answer can migrate to its own alias.
+    return `asst:${baseSession}:${sha16(text)}`;
+}
+
+export function assistantTextSessionAlias(baseSession, text) {
+    if (!baseSession || typeof text !== "string" || text.length < ASSISTANT_MIN_LEN) return null;
+    return deriveSessionId(assistantAnchorKey(baseSession, text));
+}
+
+// Stable session id keyed on accumulated assistant text (avoids collision on identical first user prompt)
+function assistantTextSessionId(scope, body, fallbackSessionId = null) {
+    const text = assistantHistoryText(body);
+    if (text.length < ASSISTANT_MIN_LEN) return null;
+    const hash = fallbackSessionId
+        ? assistantAnchorKey(fallbackSessionId, text)
+        : sha16(`${scope}:${text}`);
+    const existing = assistantSessionStore.get(hash);
+    if (existing) {
+        existing.lastUsed = Date.now();
+        return existing.sessionId;
+    }
+    if (assistantSessionStore.size >= MAX_ASSISTANT_SESSIONS) {
+        assistantSessionStore.delete(assistantSessionStore.keys().next().value);
+    }
+    const sessionId = fallbackSessionId ? deriveSessionId(hash) : generateBinaryStyleId();
     assistantSessionStore.set(hash, { sessionId, lastUsed: Date.now() });
     return sessionId;
 }
@@ -211,13 +263,22 @@ function assistantTextSessionId(scope, body) {
  */
 export function resolveSessionIdentity({ headers, body, connectionId, workspaceId, scope = "" } = {}) {
     const client = extractClientSessionId(headers, body, scope);
-    if (client) return { sessionId: client, ephemeral: false };
-    const fromAssistant = scope === "kiro" ? null : assistantTextSessionId(`${scope}:${connectionId || ""}`, body);
-    if (fromAssistant) return { sessionId: fromAssistant, ephemeral: false };
+    if (client) return { sessionId: client, ephemeral: false, explicit: true };
     const ws = normalizeSessionId(workspaceId);
+    if (!isAntigravityScope(scope)) {
+        const fromAssistant = scope === "kiro" ? null : legacyAssistantSessionId(`${scope}:${connectionId || ""}`, body);
+        if (fromAssistant) return { sessionId: fromAssistant, ephemeral: false };
+        if (ws) return { sessionId: ws, ephemeral: false };
+        if (scope === "kiro") return { sessionId: generateBinaryStyleId(), ephemeral: true };
+        return { sessionId: deriveSessionId(connectionId), ephemeral: false };
+    }
+    const fromUser = firstUserSessionId(scope, body, connectionId);
+    const fallbackSession = fromUser || ws || deriveSessionId(`${scope}:${connectionId || ""}`);
+    const fromAssistant = assistantTextSessionId(`${scope}:${connectionId || ""}`, body, fallbackSession);
+    if (fromAssistant) return { sessionId: fromAssistant, ephemeral: false };
+    if (fromUser) return { sessionId: fromUser, ephemeral: false };
     if (ws) return { sessionId: ws, ephemeral: false };
-    if (scope === "kiro") return { sessionId: generateBinaryStyleId(), ephemeral: true };
-    return { sessionId: deriveSessionId(connectionId), ephemeral: false };
+    return { sessionId: fallbackSession, ephemeral: false };
 }
 
 export function resolveSessionId(opts = {}) {
@@ -244,7 +305,19 @@ export function resolveContinuationId({ sessionId, connectionId, scope = "", eph
 
 // Capture session id from request body + credentials (envelope still intact here)
 export function captureSessionId(body, credentials, connectionId, scope = "") {
-    return resolveSessionId({ headers: credentials?.rawHeaders, body, connectionId, scope });
+    const identity = resolveSessionIdentity({ headers: credentials?.rawHeaders, body, connectionId, scope });
+    if (credentials) {
+        credentials._clientSessionExplicit = identity.explicit === true;
+        // Antigravity: keep the upstream session stable while signatures follow the
+        // full-history alias that isolates identical first prompts.
+        if (!identity.explicit && isAntigravityScope(scope)) {
+            credentials._signatureSessionId = identity.sessionId;
+            credentials._clientSessionId = firstUserSessionId(scope, body, connectionId)
+                || deriveSessionId(`${scope}:${connectionId || ""}`);
+            return credentials._clientSessionId;
+        }
+    }
+    return identity.sessionId;
 }
 
 // Convert any session id to Antigravity numeric format "-<int64>" (matches real AG / CLIProxyAPI).

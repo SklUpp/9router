@@ -1,6 +1,6 @@
 // A2: locks resolveSessionId priority/stickiness (codex/kiro/antigravity centralization).
 import { describe, it, expect, beforeEach } from "vitest";
-import { resolveContinuationId, resolveSessionId, resolveSessionIdentity, deriveSessionId, clearSessionStore } from "../../open-sse/utils/sessionManager.js";
+import { resolveContinuationId, resolveSessionId, resolveSessionIdentity, assistantTextSessionAlias, deriveSessionId, clearSessionStore } from "../../open-sse/utils/sessionManager.js";
 
 // Assistant text must reach ASSISTANT_MIN_LEN (80) to use assistant anchor; else first user message.
 const longAssistant = "x".repeat(80);
@@ -32,6 +32,45 @@ describe("resolveSessionId", () => {
   it("first user message anchor when assistant text below cap", () => {
     const opts = { body: bodyWithUserOnly, connectionId: "conn1", scope: "codex" };
     expect(resolveSessionId(opts)).toBe(resolveSessionId(opts));
+  });
+
+  it("isolates a second conversation with a different first user message", () => {
+    const first = resolveSessionId({ body: bodyWithUserOnly, connectionId: "conn-transition", scope: "antigravity" });
+    const second = resolveSessionId({
+      body: { messages: [{ role: "user", content: bodyWithUserOnly.messages[0].content }, { role: "assistant", content: longAssistant }] },
+      connectionId: "conn-transition",
+      scope: "antigravity",
+    });
+    const other = { messages: [{ role: "user", content: "different first" }, { role: "assistant", content: "z".repeat(80) }] };
+    const third = resolveSessionId({ body: other, connectionId: "conn-transition", scope: "antigravity" });
+    expect(second).not.toBe(first);
+    expect(third).not.toBe(first);
+    expect(third).not.toBe(second);
+    expect(resolveSessionId({ body: other, connectionId: "conn-transition", scope: "antigravity" })).toBe(third);
+  });
+
+  it("keeps aliases distinct when answers share a 50-char prefix", () => {
+    const prefix = "p".repeat(60);
+    expect(assistantTextSessionAlias("base", `${prefix}a`)).not.toBe(assistantTextSessionAlias("base", `${prefix}b`));
+  });
+
+  it("keeps non-Antigravity session ids stable across assistant turns", () => {
+    const a = resolveSessionId({ body: { messages: [{ role: "assistant", content: longAssistant }] }, connectionId: "conn-codex", scope: "codex" });
+    const b = resolveSessionId({
+      body: { messages: [{ role: "assistant", content: longAssistant }, { role: "user", content: "next" }, { role: "assistant", content: "later answer" }] },
+      connectionId: "conn-codex",
+      scope: "codex",
+    });
+    expect(b).toBe(a);
+  });
+
+  it("switches to a deterministic assistant alias after the first answer", () => {
+    const first = resolveSessionId({ body: bodyWithUserOnly, connectionId: "conn-transition", scope: "antigravity" });
+    const nextBody = { messages: [{ role: "user", content: bodyWithUserOnly.messages[0].content }, { role: "assistant", content: longAssistant }] };
+    const second = resolveSessionId({ body: nextBody, connectionId: "conn-transition", scope: "antigravity" });
+    expect(second).not.toBe(first);
+    expect(second).toBe(assistantTextSessionAlias(first, longAssistant));
+    expect(resolveSessionId({ body: nextBody, connectionId: "conn-transition", scope: "antigravity" })).toBe(second);
   });
 
   it("assistant anchor wins once assistant text reaches cap", () => {
@@ -171,7 +210,7 @@ describe("resolveSessionId", () => {
     });
 
     expect(generated.ephemeral).toBe(true);
-    expect(explicit).toEqual({ sessionId: "client-sess-123", ephemeral: false });
+    expect(explicit).toEqual({ sessionId: "client-sess-123", ephemeral: false, explicit: true });
   });
 
   it("does not switch Kiro headerless requests to assistant-text session ids mid-conversation", () => {

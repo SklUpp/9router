@@ -303,7 +303,7 @@ export class AntigravityExecutor extends BaseExecutor {
   async execute(args) {
     const contents = args.body?.request?.contents;
     if (Array.isArray(contents) && !isImageModel(args.model)) {
-      const sessionId = args.credentials?._clientSessionId || args.body.request.sessionId;
+      const sessionId = args.credentials?._signatureSessionId || args.credentials?._clientSessionId || args.body.request.sessionId;
       const model = args.body.model || args.model;
       const lookups = new Map();
       const restored = await Promise.all(contents.map(async (content) => ({

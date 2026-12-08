@@ -1,5 +1,6 @@
 import { translateResponse, initState } from "../translator/index.js";
-import { buildTextOccurrenceBase } from "../services/thoughtSignatureStore.js";
+import { assistantTextHistoryItems, buildTextOccurrenceBase } from "../services/thoughtSignatureStore.js";
+import { assistantHistoryText, firstUserSessionId, isAntigravityScope } from "./sessionManager.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
@@ -75,7 +76,7 @@ export function createSSEStream(options = {}) {
   const decoder = new TextDecoder("utf-8", { fatal: false });
 
   const state = mode === STREAM_MODE.TRANSLATE
-    ? { ...initState(sourceFormat), provider, toolNameMap, customToolNames: new Set(customToolNames || []), model, sessionId: credentials?._clientSessionId || null, textOccurrenceBase: buildTextOccurrenceBase(body),
+    ? { ...initState(sourceFormat), provider, toolNameMap, customToolNames: new Set(customToolNames || []), model, sessionId: credentials?._signatureSessionId || credentials?._clientSessionId || null, sessionBase: !credentials?._clientSessionExplicit && isAntigravityScope(targetFormat) ? firstUserSessionId(targetFormat, body, connectionId) : null, assistantHistory: assistantHistoryText(body), assistantTextItems: assistantTextHistoryItems(body), textOccurrenceBase: buildTextOccurrenceBase(body),
         // Which upstream format this stream came from. A response translator can be
         // reached either directly (target === its registered source) or as the second
         // hop of a pivot, and on the terminal null chunk the pivot drops it — so a
