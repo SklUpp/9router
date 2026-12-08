@@ -158,8 +158,11 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
       } else if (role === ROLE.ASSISTANT) {
         const parts = [];
 
-        // Thinking/reasoning → thought part with signature
-        if (msg.reasoning_content) {
+        // Gemini 4 does not need historical thought text replayed. Keeping it
+        // (plus its signature-only part) re-sends the whole reasoning history on
+        // every turn and quickly fills the context window. Tool-call signatures
+        // are still emitted below, which is what Gemini 3+ actually validates.
+        if (msg.reasoning_content && !isGemini4Model(model)) {
           parts.push({
             thought: true,
             text: msg.reasoning_content
@@ -185,8 +188,10 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
 
             const args = tryParseJSON(tc.function?.arguments || "{}");
             const cachedSig = tc.id ? getGeminiThoughtSignatureSync(tc.id, sessionId, model) : null;
-            // First call gets cached signature or fallback; sibling calls remain unsigned if no cached sig
-            const callSig = cachedSig || (!firstFunctionCallSeen ? signature : undefined);
+            // Gemini 4 uses the real signature returned by the model; the stock
+            // agy client never invents one. Only older Gemini versions need the
+            // synthetic fallback for clients that stripped their history.
+            const callSig = cachedSig || (!isGemini4Model(model) && !firstFunctionCallSeen ? signature : undefined);
             firstFunctionCallSeen = true;
 
             // Emitted id is uniquified; the thought-signature lookup above stays

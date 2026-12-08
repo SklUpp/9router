@@ -579,7 +579,7 @@ export class AntigravityExecutor extends BaseExecutor {
         if (!p.functionCall) return p;
         const callId = p.functionCall.id;
         const cachedSig = callId ? getGeminiThoughtSignatureSync(callId, sessionId, body.model || model) : null;
-        const callSig = p.thoughtSignature || cachedSig || (!firstFunctionCallSeen ? DEFAULT_THINKING_AG_SIGNATURE : undefined);
+        const callSig = p.thoughtSignature || cachedSig || (!isGemini4Model(model) && !firstFunctionCallSeen ? DEFAULT_THINKING_AG_SIGNATURE : undefined);
         firstFunctionCallSeen = true;
         if (callSig) {
           return { ...p, thoughtSignature: callSig };

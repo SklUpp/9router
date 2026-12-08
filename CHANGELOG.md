@@ -1,3 +1,8 @@
+# Unreleased
+
+## Fixes
+- **Antigravity OAuth**: stop replaying Gemini 4 historical `reasoning_content` and stop inventing fallback thought signatures. Keep only real signatures returned by the model (or restored from the signature store), matching the stock `agy` client and preventing reasoning/signature history from filling the context window.
+
 # v0.5.128 (2026-12-05)
 
 ## Features
