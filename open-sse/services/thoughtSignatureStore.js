@@ -1,4 +1,5 @@
 import { makeKv } from "../../src/lib/db/helpers/kvStore.js";
+import { createHash } from "node:crypto";
 
 const MAX_SIGNATURES = 2000;
 const MAX_PERSISTED_SIGNATURES = 10_000;
@@ -77,6 +78,130 @@ async function maybePrunePersisted() {
   } catch {
     // Fail-open
   }
+}
+
+const textSignatureMemory = new Map();
+const MAX_TEXT_KEYS = 2000;
+const MAX_TEXT_OCCURRENCES = 64;
+// Bounded fail-closed memory for evicted text keys. False positives only drop a signature;
+// false negatives are impossible until the filter saturates, which also fails closed.
+const TEXT_BLOOM_BITS = 1 << 22;
+const textBloom = Buffer.alloc(TEXT_BLOOM_BITS / 8);
+
+function bloomPositions(key) {
+  const digest = createHash("sha256").update(key).digest();
+  return [0, 8, 16].map((offset) => digest.readUInt32LE(offset) % TEXT_BLOOM_BITS);
+}
+
+function bloomAdd(key) {
+  for (const bit of bloomPositions(key)) textBloom[bit >> 3] |= 1 << (bit & 7);
+}
+
+function bloomHas(key) {
+  return bloomPositions(key).every((bit) => textBloom[bit >> 3] & (1 << (bit & 7)));
+}
+
+function pruneTextMemory() {
+  const now = Date.now();
+  for (const [key, record] of textSignatureMemory) {
+    // Never delete or compact slots: the record's base/list length is the absolute turn position.
+    // Expired slots stay as gaps so a later occurrence cannot be replayed onto an earlier turn.
+    if (!record.list.some((entry) => entry && entry.expiresAt > now)) {
+      record.list = record.list.map(() => null);
+    }
+  }
+  while (textSignatureMemory.size > MAX_TEXT_KEYS) {
+    const oldest = textSignatureMemory.keys().next().value;
+    if (!oldest) break;
+    // Eviction is fail-closed: remember the key in a bounded filter so a later same-text
+    // occurrence cannot be replayed onto an earlier turn whose offset was discarded.
+    bloomAdd(oldest);
+    textSignatureMemory.delete(oldest);
+  }
+}
+
+/** Count assistant/model text occurrences already present in the outbound request history. */
+export function buildTextOccurrenceBase(body) {
+  const counts = new Map();
+  const add = (text) => {
+    if (typeof text !== "string" || !text) return;
+    counts.set(text, (counts.get(text) || 0) + 1);
+  };
+  const readContent = (content) => {
+    if (typeof content === "string") return add(content);
+    if (!Array.isArray(content)) return;
+    let text = "";
+    for (const part of content) {
+      if (typeof part === "string") text += part;
+      else if (part && typeof part.text === "string" && !part.thought) text += part.text;
+    }
+    add(text);
+  };
+  const walk = (messages) => {
+    if (!Array.isArray(messages)) return;
+    for (const message of messages) {
+      if (!message) continue;
+      if (message.role === "assistant" || message.role === "model") readContent(message.content ?? message.parts);
+    }
+  };
+  walk(body?.messages);
+  walk(body?.contents);
+  walk(body?.request?.contents);
+  return counts;
+}
+
+/**
+ * Session-scoped key for a text-part signature; identical text in another session must not collide.
+ */
+export function textThoughtSignatureKey(text, sessionId = null) {
+  if (!sessionId) return null;
+  return `text:${String(sessionId)}:${createHash("sha256").update(String(text)).digest("hex")}`;
+}
+
+/**
+ * Record one assistant text occurrence. A null signature is a placeholder so unsigned turns
+ * keep their position and cannot shift a later signature onto the wrong text.
+ */
+export function storeGeminiTextThoughtSignature(text, signature, sessionId = null, model = null, occurrenceBase = 0) {
+  const key = textThoughtSignatureKey(text, sessionId);
+  if (!key) return;
+  pruneTextMemory();
+  if (bloomHas(key)) return;
+  const entry = {
+    signature: typeof signature === "string" && signature ? signature : null,
+    family: signatureFamily(model),
+    expiresAt: Date.now() + MEMORY_TTL_MS,
+  };
+  const record = textSignatureMemory.get(key) || { base: occurrenceBase, list: [] };
+  if (record.list.length === 0) record.base = occurrenceBase;
+  const index = occurrenceBase - record.base;
+  if (index < 0) return;
+  if (index > MAX_TEXT_OCCURRENCES * 2) {
+    // Huge jump (e.g. very long identical history): keep only the tail, no giant array.
+    record.base = occurrenceBase - MAX_TEXT_OCCURRENCES + 1;
+    record.list = Array.from({ length: MAX_TEXT_OCCURRENCES - 1 }, () => null);
+    record.list.push(entry);
+  } else {
+    while (record.list.length < index) record.list.push(null);
+    record.list[index] = entry;
+    while (record.list.length > MAX_TEXT_OCCURRENCES) {
+      record.list.shift();
+      record.base++;
+    }
+  }
+  textSignatureMemory.set(key, record);
+}
+
+export function getGeminiTextThoughtSignatureSync(text, sessionId = null, model = null, occurrence = 0) {
+  const key = textThoughtSignatureKey(text, sessionId);
+  if (!key) return null;
+  pruneTextMemory();
+  const record = textSignatureMemory.get(key);
+  if (!record) return null;
+  const entry = record.list[occurrence - record.base];
+  return entry && entry.signature && entry.expiresAt > Date.now() && isCompatible(entry, signatureFamily(model))
+    ? entry.signature
+    : null;
 }
 
 /**

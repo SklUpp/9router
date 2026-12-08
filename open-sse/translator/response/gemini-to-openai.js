@@ -6,7 +6,7 @@ import { toOpenAIUsage } from "../concerns/usage.js";
 import { reasoningDelta } from "../concerns/reasoning.js";
 import { encodeDataUri } from "../concerns/image.js";
 import { toOpenAIFinish } from "../concerns/finishReason.js";
-import { storeGeminiThoughtSignature } from "../../services/thoughtSignatureStore.js";
+import { storeGeminiThoughtSignature, storeGeminiTextThoughtSignature } from "../../services/thoughtSignatureStore.js";
 
 // Build chunk meta for current gemini state
 function chunkMeta(state) {
@@ -55,6 +55,8 @@ export function geminiToOpenAIResponse(chunk, state) {
     state.model = response.modelVersion || state.model || "gemini";
     state.functionIndex = 0;
     state.geminiToolCallCount = 0;
+    state.textBuffer = "";
+    state.textStoredForMessage = false;
     results.push(buildChunk(chunkMeta(state), { role: ROLE.ASSISTANT }, null));
   }
 
@@ -72,12 +74,20 @@ export function geminiToOpenAIResponse(chunk, state) {
         const hasTextContent = part.text !== undefined && part.text !== "";
         const hasFunctionCall = !!part.functionCall;
 
-        // Standalone thoughtSignature part (no text, no functionCall): keep pending for next functionCall
+        // Standalone thoughtSignature part (no text, no functionCall): keep pending for next functionCall,
+        // and bind it to the assistant text streamed before it (agy does this on final answers).
         if (!hasTextContent && !hasFunctionCall) {
+          if (!isThought && state.textBuffer) {
+            state.standaloneTextSignature = hasThoughtSig;
+          }
           continue;
         }
 
         if (hasTextContent) {
+          if (!isThought) {
+            state.textBuffer += part.text;
+            if (hasThoughtSig) state.textPartSignature = hasThoughtSig;
+          }
           results.push(buildChunk(
             chunkMeta(state),
             isThought ? reasoningDelta(part.text) : { content: part.text },
@@ -97,6 +107,7 @@ export function geminiToOpenAIResponse(chunk, state) {
       // can also stream thought parts without a signature; those must not be
       // surfaced as normal assistant content in OpenAI-compatible clients.
       if (part.text !== undefined && part.text !== "") {
+        if (!isThought) state.textBuffer += part.text;
         results.push(buildChunk(
           chunkMeta(state),
           isThought ? reasoningDelta(part.text) : { content: part.text },
@@ -136,6 +147,16 @@ export function geminiToOpenAIResponse(chunk, state) {
 
   // Finish reason - include usage in final chunk
   if (candidate.finishReason) {
+    // One occurrence per assistant message, signed or not, so later identical text keeps its turn.
+    if (state.textBuffer && !state.textStoredForMessage) {
+      // A standalone signature followed by a functionCall belongs to the call, not to text;
+      // a signature on the text part itself is independent and stays with the text.
+      const signature = state.textPartSignature
+        || (state.geminiToolCallCount > 0 ? null : state.standaloneTextSignature)
+        || null;
+      storeGeminiTextThoughtSignature(state.textBuffer, signature, state.sessionId, state.model, state.textOccurrenceBase?.get(state.textBuffer) || 0);
+      state.textStoredForMessage = true;
+    }
     let finishReason = toOpenAIFinish(candidate.finishReason, "gemini");
     if (finishReason === OPENAI_FINISH.STOP && state.geminiToolCallCount > 0) {
       finishReason = OPENAI_FINISH.TOOL_CALLS;

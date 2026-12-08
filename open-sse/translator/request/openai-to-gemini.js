@@ -2,7 +2,7 @@ import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { DEFAULT_THINKING_AG_SIGNATURE, DEFAULT_THINKING_GEMINI_CLI_SIGNATURE } from "../../config/defaultThinkingSignature.js";
 import { openaiToClaudeRequestForAntigravity } from "./openai-to-claude.js";
-import { getGeminiThoughtSignatureSync } from "../../services/thoughtSignatureStore.js";
+import { getGeminiTextThoughtSignatureSync, getGeminiThoughtSignatureSync, textThoughtSignatureKey } from "../../services/thoughtSignatureStore.js";
 function generateUUID() {
   return crypto.randomUUID();
 }
@@ -128,6 +128,7 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
     }
   }
   const toolResponseCursor = {};
+  const textOccurrences = new Map();
 
   // Gemini validates that functionCall ids are unique across the WHOLE history,
   // and rejects the entire request with 400 INVALID_ARGUMENT when one repeats.
@@ -176,7 +177,13 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
         if (content) {
           const text = typeof content === "string" ? content : extractTextContent(content);
           if (text) {
-            parts.push({ text });
+            const textKey = textThoughtSignatureKey(text, sessionId);
+            const occurrence = textKey ? textOccurrences.get(textKey) || 0 : 0;
+            if (textKey) textOccurrences.set(textKey, occurrence + 1);
+            const cachedTextSig = textKey
+              ? getGeminiTextThoughtSignatureSync(text, sessionId, model, occurrence)
+              : null;
+            parts.push(cachedTextSig ? { text, thoughtSignature: cachedTextSig } : { text });
           }
         }
 

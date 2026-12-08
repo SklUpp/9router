@@ -5,6 +5,7 @@
 - **Antigravity OAuth**: sanitize omp/9router system-prompt fingerprints before identity handling, leaving `<project-context>` untouched.
 - **Antigravity OAuth**: normalize omp harness tags/branding while preserving agy's official `used_claude`/`used_non_gemini_model` labels.
 - **Antigravity OAuth**: add PKCE S256 to the authorization-code login; existing tokens stay valid.
+- **Antigravity signatures**: preserve/restore Gemini signatures attached to final assistant text, not only tool calls.
 
 # v0.5.128 (2026-12-05)
 
